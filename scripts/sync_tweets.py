@@ -106,6 +106,18 @@ def chunked(sequence, size):
 
 
 def update_tweets(mongo_collection):
+    provider = os.getenv("X_METRICS_PROVIDER", "twitterapi").strip().lower()
+    if provider == "blipbird":
+        url = "https://api.blipbird.com/twitter/tweets"
+        api_key = os.getenv("BLIPBIRD_API_KEY", "").strip()
+    elif provider == "twitterapi":
+        url = "https://api.twitterapi.io/twitter/tweets"
+        api_key = TWITTER_API_KEY
+    else:
+        raise ValueError("Unknown X_METRICS_PROVIDER")
+    if not api_key:
+        raise ValueError(f"Missing engagement lookup key for {provider}")
+
     # Connect to MongoDB
     client = MongoClient(MONGO_URI)
     db = client[MONGO_DATABASE]
@@ -126,11 +138,7 @@ def update_tweets(mongo_collection):
 
     print(f"Found {len(tweets_to_update)} tweets for engagement updates.")
 
-    # API endpoint
-    url = "https://api.twitterapi.io/twitter/tweets"
-
-    # Headers with API key
-    headers = {"X-API-Key": TWITTER_API_KEY}
+    headers = {"X-API-Key": api_key}
 
     all_tweets = []
 
@@ -140,28 +148,40 @@ def update_tweets(mongo_collection):
             url,
             headers=headers,
             params={"tweet_ids": ",".join(id_chunk)},
+            timeout=20,
+            allow_redirects=False,
         )
 
         if response.status_code == 200:
             data = response.json()
             tweets = data.get("tweets", [])
-            all_tweets.extend(tweets)
+            # Deleted posts may be absent. Only update IDs requested in this batch.
+            all_tweets.extend(tweet for tweet in tweets if tweet.get("id") in id_chunk)
         else:
-            print(f"{label} Error: {response.status_code} - {response.text}")
+            print(f"{label} Error: {response.status_code}")
+            if response.status_code in (401, 402, 403, 410, 429):
+                return False
+        return True
 
+    stopped = False
     for chunk in chunked(tweets_to_update, 5):
-        fetch_batch(chunk, f"Primary batch {chunk}")
+        if not fetch_batch(chunk, f"Primary batch {chunk}"):
+            stopped = True
+            break
         time.sleep(0.1)  # Small delay to avoid hitting rate limits
 
     returned_ids = {tweet.get("id") for tweet in all_tweets}
     missing_tweets = [tid for tid in tweets_to_update if tid not in returned_ids]
 
     retry_count = 0
-    max_retries = 2
-    while missing_tweets and retry_count < max_retries:
+    # Blipbird can omit unavailable posts. Keep them pending for a later run.
+    max_retries = 0 if provider == "blipbird" else 2
+    while not stopped and missing_tweets and retry_count < max_retries:
         retry_count += 1
         for chunk in chunked(missing_tweets, 5):
-            fetch_batch(chunk, f"Retry batch {chunk}")
+            if not fetch_batch(chunk, f"Retry batch {chunk}"):
+                stopped = True
+                break
             time.sleep(0.1)  # Small delay to avoid hitting rate limits
         returned_ids = {tweet.get("id") for tweet in all_tweets}
         missing_tweets = [tid for tid in tweets_to_update if tid not in returned_ids]

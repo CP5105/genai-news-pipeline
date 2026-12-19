@@ -29,7 +29,7 @@ The main pipeline is:
 There is also an optional script:
 
 - `scripts/sync_tweets.py`
-  Syncs X post metadata from `twitterapi.io` into MongoDB for configured accounts.
+  Refreshes engagement in MongoDB for posts at least seven days old with `needs_update` set.
 
 ## Repository Structure
 
@@ -76,7 +76,8 @@ Notes:
 - Their order must match one-to-one
 - `run_spiders.py`, `enrich_articles.py`, and `aggregate_stories.py` require MongoDB
 - `enrich_articles.py` and `aggregate_stories.py` require Gemini API access
-- `[optional] sync_tweets.py` also requires `TWITTER_API_KEY`
+- For optional engagement updates, set `X_METRICS_PROVIDER=blipbird` and `BLIPBIRD_API_KEY` together. Reads are billed per returned post. Missing IDs stay pending. For GitHub Actions, map both values in the sync job environment.
+- Removing both restores the previous `TWITTER_API_KEY` lookup. TwitterAPI.io has shut down. These settings do not enable the commented-out fresh tweet ingestion step.
 
 ## Local Development
 
